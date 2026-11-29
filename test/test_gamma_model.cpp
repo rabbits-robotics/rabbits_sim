@@ -175,14 +175,16 @@ TEST_F(GammaModelTest, BodyHeightRampsToBodyPostureTarget)
   }
 }
 
+// 傾きは片側下げ（rabcl test_body_posture と同じ数値）: 車高 0.75 の下がり 0.103718 に高い側を置き、
+// 下がる側だけ 2 × 0.011597 下げる
 TEST_F(GammaModelTest, RollPositiveLowersRightLegs)
 {
-  SendBodyPose(0.5f, 0.1f, 0.0f);
+  SendBodyPose(0.75f, 0.1f, 0.0f);
   StepAlive(3.0);
-  EXPECT_NEAR(Drop(LEG_FR), 0.080566f, 1e-4f);
-  EXPECT_NEAR(Drop(LEG_FL), 0.103760f, 1e-4f);
-  EXPECT_NEAR(Drop(LEG_BR), 0.080566f, 1e-4f);
-  EXPECT_NEAR(Drop(LEG_BL), 0.103760f, 1e-4f);
+  EXPECT_NEAR(Drop(LEG_FR), 0.080524f, 1e-4f);
+  EXPECT_NEAR(Drop(LEG_FL), 0.103718f, 1e-4f);
+  EXPECT_NEAR(Drop(LEG_BR), 0.080524f, 1e-4f);
+  EXPECT_NEAR(Drop(LEG_BL), 0.103718f, 1e-4f);
 }
 
 TEST_F(GammaModelTest, PitchIsCameraFrameWhenYawIs90deg)
@@ -190,12 +192,12 @@ TEST_F(GammaModelTest, PitchIsCameraFrameWhenYawIs90deg)
   SendJointCmd(YAW, PI / 2.0f);
   StepAlive(0.1);
   ASSERT_NEAR(Angle(YAW), PI / 2.0f, 1e-5f);
-  SendBodyPose(0.5f, 0.0f, 0.1f);  // カメラの前下がり = 車体の左下がり
+  SendBodyPose(0.75f, 0.0f, 0.1f);  // カメラの前下がり = 車体の左下がり
   StepAlive(3.0);
-  EXPECT_NEAR(Drop(LEG_FR), 0.103760f, 1e-4f);
-  EXPECT_NEAR(Drop(LEG_FL), 0.080566f, 1e-4f);
-  EXPECT_NEAR(Drop(LEG_BR), 0.103760f, 1e-4f);
-  EXPECT_NEAR(Drop(LEG_BL), 0.080566f, 1e-4f);
+  EXPECT_NEAR(Drop(LEG_FR), 0.103718f, 1e-4f);
+  EXPECT_NEAR(Drop(LEG_FL), 0.080524f, 1e-4f);
+  EXPECT_NEAR(Drop(LEG_BR), 0.103718f, 1e-4f);
+  EXPECT_NEAR(Drop(LEG_BL), 0.080524f, 1e-4f);
 }
 
 TEST_F(GammaModelTest, ForwardVelocitySpinsWheels)
