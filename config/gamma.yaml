@@ -18,5 +18,5 @@ gamma_fake_node:
     chassis:
       vel_max: 1.0               # [m/s] CHASSIS_VEL_MAX
       rot_max: 3.0               # [rad/s] CHASSIS_ROT_MAX
-      spin_speed: 5.0            # [rad/s] SPIN_SPEED（無限回転）
+      spin_speed: 2.0            # [rad/s] SPIN_SPEED（無限回転。2026-12-01 の接地向けに 5.0 から下げた。fw と対で）
     watchdog_s: 0.5              # WATCHDOG_S
