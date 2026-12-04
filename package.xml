@@ -4,7 +4,7 @@
   <name>rabbits_sim</name>
   <version>0.0.0</version>
   <description>機体のファームの代わりに rabcl の共通プロトコルで応答する偽ファーム（gamma）。実機なしで rabbits_bridge から先を動かす</description>
-  <maintainer email="kota0314yama@gmail.com">kota0314</maintainer>
+  <maintainer email="rabbits-robotics@example.com">Rabbits Robotics</maintainer>
   <license>MIT</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
