@@ -2,56 +2,60 @@
 
 [![CI](https://github.com/rabbits-robotics/rabbits_sim/actions/workflows/ci.yml/badge.svg)](https://github.com/rabbits-robotics/rabbits_sim/actions/workflows/ci.yml)
 
-機体のファームの代わりに [rabcl](https://github.com/rabbits-robotics/rabcl) の共通プロトコルで応答する偽ファーム。実機なしで [rabbits_bridge](https://github.com/rabbits-robotics/rabbits_bridge) から先（`joint_states` → rviz）を動かし、PC 側が作る指令を目で確かめる。まず gamma。
+機体のファームウェアの代わりに、[rabcl](https://github.com/rabbits-robotics/rabcl) の共通プロトコルで応答する偽ファーム。
+実機なしで [rabbits_bridge](https://github.com/rabbits-robotics/rabbits_bridge) から先を動かし、上位コントローラ側が作る指令を rviz で確かめる。
 
-設計書: [docs/superpowers/specs/2026-10-24-gamma-sim-design.md](docs/superpowers/specs/2026-10-24-gamma-sim-design.md)、計画: [docs/superpowers/plans/2026-10-24-gamma-sim.md](docs/superpowers/plans/2026-10-24-gamma-sim.md)。
+## 構成
 
 ```
 [gamepad_node / game_client_node]  rabbits_interface
           │ reference_command
           ▼
-[robot_bridge]  rabbits_bridge、config/gamma.yaml、device:=/tmp/gamma_fake
-          │ rabcl 共通プロトコル（CHASSIS_VEL / BODY_POSE / JOINT_CMD / MODE ↓、INFO / JOINT_STATE / SYSTEM ↑）
-          ▼ pty（疑似端末。ソフトだけで作る仮想シリアルの組。/tmp/gamma_fake → /dev/pts/N）
+[robot_bridge]  rabbits_bridge
+          │ rabcl の共通プロトコル
+          ▼ 擬似端末（ソフトだけで作る仮想シリアル）
 [gamma_fake_node]  rabbits_sim
-          ▲
-          └─ joint_states は robot_bridge が出す（実機と同じ）→ robot_state_publisher（rabbits_description の gamma）→ rviz
 ```
 
-実機のときは `robot_bridge` の `device` を実機のポートにするだけで、上下は同じ。横断 launch は [rabbits_bringup](https://github.com/rabbits-robotics/rabbits_bringup)。
-
-## 部品
-
-| ファイル | 役割 |
+| 置き場 | 内容 |
 |---|---|
-| `include/rabbits_sim/pty_link.hpp`, `src/pty_link.cpp` | `PtyLink`。pty の組を作り、slave へのシンボリックリンクを `link_path` に張る。master はノンブロッキング。slave の fd も持ち続けるので bridge が再起動しても生きる |
-| `include/rabbits_sim/robot_model.hpp` | `RobotModel`。機体の振る舞いの口（純粋仮想）。機体を足すときはこれを実装する |
-| `include/rabbits_sim/fake_firmware.hpp`, `src/fake_firmware.cpp` | `FakeFirmware`。ファームの `Comm` の PC 側版。下りフレームを `RobotModel` に渡し、`JOINT_STATE` を毎回、`INFO` / `SYSTEM` を 1 s ごとに書き出す |
-| `include/rabbits_sim/gamma_model.hpp`, `src/gamma_model.cpp` | `GammaModel`。gamma のファーム（gamma_turret_fw の `Controller`）の変換を rabcl の同じ部品で再現: 車輪 = `OmniDrive`（首 Yaw で視点基準）+ 無限回転、脚 = `BodyPosture` → `LegDamper` のランプ、首 Yaw = `Gimbal`（視点目標 − `BodyAttitude`）。モータは即応答 |
-| `src/gamma_fake_node.cpp` | `gamma_fake_node`。3 つをつなぐ。ROS トピックは持たない |
-| `config/gamma.yaml` | gamma の定数（脚のランプ、車輪、走行、途絶）。**gamma_turret_fw の `src/robot.hpp` と対で更新する**。脚リンクの寸法と脚の方位角は rabbits_description の `config/gamma_linkage.yaml`（`linkage.*`）を launch で一緒に渡す |
-| `launch/gamma_fake.launch.py` | 偽ファームだけを起動（単体確認用） |
+| `gamma_fake_node` | gamma の偽ファーム |
+| `PtyLink` | 擬似端末の組を作り、決まったパスにリンクを張る |
+| `FakeFirmware` | 共通プロトコルの送受信。機体に依らない |
+| `RobotModel` / `GammaModel` | 機体の振る舞い。機体を足すときは `RobotModel` を実装する |
+| `config/gamma.yaml` | gamma の定数 |
+| `launch/gamma_fake.launch.py` | 偽ファームだけを起動する |
 
-挙動（ファームと同じにしてある）: 脚は 4 節リンクの運動学（rabcl `LegLinkage` + `BodyPosture`。車高 0〜1 → 車輪の下がり → モータ角。傾きは片側下げ: 高い側の脚は車高の位置のまま、他を下げる）で、起動時はモータ原点 θ = 0（メカスト、車高 0 より少し低い）から最初の `BODY_POSE` へランプで上がる。寸法と脚の方位角は rabbits_description の `config/gamma_linkage.yaml` を launch で `linkage.*` パラメータとして渡す（読み込みは rabbits_description のライブラリ `LoadBodyPosture`）。途絶 0.5 s で車輪 0・無限回転解除、脚は最後の `BODY_POSE` へランプを進め切る、首 Yaw は最後の目標を保持。首 Yaw が胴体の回転を打ち消す（視点を世界に保つ）のは無限回転中だけで、普通の旋回では首は胴体と一緒に回る。`error_flags` は IMU 無効（bit4、常時）と途絶（bit5）。首 Pitch は `JOINT_CMD` の目標を可動角 `neck.pitch_min / max`（−15°〜+30°、ファームの `PITCH_MIN / MAX`）に収めてそのまま関節角に（ファームの MIT 位置指令と同じ。`JOINT_CMD` が来るまでは 0）。Roll はモータが無いので常に 0。`firmware_id` は `gammasm`（7 文字。実機は `gamma`）。`MOTOR_COMMAND`（モータへの指令。bridge の `motor_commands`）も毎 tick 返す: 車輪は常に（速度）、脚は `BODY_POSE` を受けてから（ランプ後の目標角）、首 Yaw / Pitch はそれぞれの `JOINT_CMD` を受けてから。Roll は入らない。
+## インターフェース
+
+### gamma_fake_node
+
+ROS のトピックは持たない。擬似端末を通して bridge と話す。
+
+| パラメータ | 既定 | 内容 |
+|---|---|---|
+| `link_path` | `/tmp/gamma_fake` | 擬似端末へのリンク。bridge の `device` に渡す |
+| `tick_hz` | 100 | 応答の周期 |
+| `leg.*` / `neck.*` / `wheel.*` / `chassis.*` / `watchdog_s` | （必須） | gamma の定数。`config/gamma.yaml` を渡す |
+| `linkage.*` | （必須） | 脚リンクの寸法。rabbits_description の `config/gamma_linkage.yaml` を渡す |
 
 ## 使い方
 
-```bash
-ros2 launch rabbits_bringup gamma_sim.launch.py            # 通しで動かすときはこれ（偽ファーム + bridge + rviz + 操作）
+通しで動かすときは [rabbits_bringup](https://github.com/rabbits-robotics/rabbits_bringup) の launch を使う。
 
-# 偽ファームだけ、bridge だけを手で起動するとき（robot_bridge.launch.py には device 引数が無いので ros2 run で渡す）
+```bash
+ros2 launch rabbits_bringup gamma_sim.launch.py
+```
+
+偽ファームと bridge を手で起動するとき:
+
+```bash
 ros2 launch rabbits_sim gamma_fake.launch.py               # /tmp/gamma_fake ができる
 ros2 run rabbits_bridge robot_bridge_node --ros-args --params-file $(ros2 pkg prefix rabbits_bridge)/share/rabbits_bridge/config/gamma.yaml -p device:=/tmp/gamma_fake
 ros2 topic echo /joint_states --once
 ```
 
-**rviz での車輪の向き**: 車輪の角速度は `OmniDrive::CalcVel` の出力 × `wheel_sign` をそのまま積分している（ファームと同じ式）。`wheel_sign` は 2026-11-16 に実機で +1 に確定（gamma は 1:1 ギア 1 段でモータと車輪が逆回転。beta は −1）。+1 では前進・横移動・旋回のどれも rviz の転がりが実機と一致する（−1 のときは前進が逆に見えていた）。
-
-パラメータ（`gamma_fake_node`）: `link_path`（既定 `/tmp/gamma_fake`）、`tick_hz`（既定 100）、`leg.ramp_rate` / `neck.pitch_min` / `neck.pitch_max` / `wheel.*` / `chassis.*` / `watchdog_s`（必須。`config/gamma.yaml` で渡す）、`linkage.*`（必須。rabbits_description の `config/gamma_linkage.yaml` で渡す）。無ければエラーで終了。
-
-偽ファームを再起動したら pty が変わるので bridge も再起動する（launch 全体の再起動）。bridge だけの再起動は偽ファームを止めずにできる。
-
-## テスト
+## ビルド・テスト
 
 ```bash
 colcon build --packages-up-to rabbits_sim
@@ -59,4 +63,22 @@ colcon test --packages-select rabbits_sim
 colcon test-result --verbose
 ```
 
-`test_pty_link`（pty の往復）、`test_fake_firmware`（バイト列でプロトコル）、`test_gamma_model`（rabcl の `test_body_posture` と同じ数値で脚、`OmniDrive` と同じ式で車輪、途絶・無限回転・首）。
+## 運用上の注意
+
+- `config/gamma.yaml` は、gamma のファームウェアの制御定数と対で更新する
+- 偽ファームを再起動したら、bridge も再起動する。擬似端末が変わるため。bridge だけの再起動は、偽ファームを止めずにできる
+- 偽ファームは IMU を出さない。`firmware_id` は実機と別の値を返すので、どちらにつながっているかを区別できる
+
+## 設計方針
+
+- 実機と同じ経路を通す。bridge から見てシリアルの先が偽ファームに替わるだけにし、実機に切り替えるときは `device` を替えるだけで済むようにする
+- 機体の振る舞いは、ファームウェアと同じ rabcl の部品（車輪の速度分配、脚の姿勢とランプ、ジンバル、途絶監視）で作る。式を写さず同じコードを使い、実機と食い違わないようにする
+- モータは即応答にする。確かめたいのは上位コントローラ側が作る指令で、モータの応答ではないため
+- 擬似端末は偽ファームが持ち続ける。bridge が再起動しても、つなぎ直せるようにするため
+- 必須のパラメータが無ければ、エラーで終わる。既定値で黙って動かさない
+
+設計の経緯は [docs/](./docs/) にある。
+
+## ライセンス
+
+MIT。[LICENSE](./LICENSE) を参照。
