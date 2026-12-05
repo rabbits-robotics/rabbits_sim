@@ -1,5 +1,6 @@
 // gamma の偽ファーム: ファーム（gamma_turret_fw の Controller）がやる変換を rabcl の同じ部品で再現し、
-// 関節角を返す。モータは指令に即応答（脚のランプだけが時間変化を作る）。IMU は無い前提。
+// 関節角を返す。モータは指令に即応答（脚のランプだけが時間変化を作る）。
+// IMU は、外から姿勢を渡されたときだけ使う（SetImu。bag の焼き込み用）。渡されなければ、無い前提で旋回速度を積分する。
 // 定数は GammaConfig（値は config/gamma.yaml。gamma_turret_fw の src/robot.hpp と対で更新する）
 #ifndef RABBITS_SIM__GAMMA_MODEL_HPP_
 #define RABBITS_SIM__GAMMA_MODEL_HPP_
@@ -80,6 +81,12 @@ public:
   uint8_t GetMotorCommands(rabcl::protocol::MotorCommand * out) const override;
   uint32_t error_flags() const override;
 
+  // IMU の姿勢と、その計測時刻の首の実角を渡す。次の Update() で 1 回だけ使う。
+  // 渡している間は、実ファームと同じく、安定化モードが入っていれば胴体の向きを IMU から取る
+  void SetImu(const rabcl::Attitude & attitude, const rabcl::NeckAngles & neck);
+  // IMU が途絶えた。次に SetImu() を呼ぶまで、旋回速度の積分に戻る
+  void ClearImu();
+
   float joint_angle(uint8_t id) const;
   bool command_lost() const {return lost_;}
 
@@ -105,6 +112,12 @@ private:
   bool yaw_cmd_present_ = false;
   bool pitch_cmd_present_ = false;
   bool infinite_rotation_ = false;
+  uint8_t stabilize_ = 1;       // 安定化モード。既定は入（ファームと同じ）
+  rabcl::Attitude imu_attitude_ = {0.0f, 0.0f, 0.0f};
+  rabcl::NeckAngles imu_neck_ = {0.0f, 0.0f, 0.0f};
+  bool imu_present_ = false;    // SetImu() を受けていて、ClearImu() されていない
+  bool imu_fresh_ = false;      // まだ Update() で使っていないサンプルがある
+  bool imu_used_ = false;       // 前の Update() で IMU を使った
   bool lost_ = true;
 
   float angle_[JOINT_COUNT] = {};

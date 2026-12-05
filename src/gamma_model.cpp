@@ -61,8 +61,10 @@ void GammaModel::SetMode(const rabcl::protocol::ModeCmd & mode)
 {
   if (mode.id == MODE_CHASSIS) {
     infinite_rotation_ = mode.value == 1;
+  } else if (mode.id == MODE_STABILIZE) {
+    stabilize_ = mode.value;
   }
-  // 他のモードは保持するだけ（射出・装填・歩き走り・安定化は関節に現れない）
+  // 他のモード（射出・装填・歩き走り）は関節に現れない
 }
 
 void GammaModel::OnCommandReceived(double now_s)
@@ -135,10 +137,23 @@ void GammaModel::Update(double now_s, double dt_in)
     velocity_[LEG_FR + i] = dt > 0.0f ? (angle_[LEG_FR + i] - before) / dt : 0.0f;
   }
 
-  // 首 Yaw: 無限回転中だけ胴体の向き（IMU 無しなので旋回速度の積分）を追って打ち消す。
-  // 普通の旋回（L2 / R2）では据え置き = 首は胴体と一緒に回る（ファームと同じ）
+  // 胴体の向き: IMU を受けていて安定化ありなら IMU − 首関節角、そうでなければ旋回速度の積分（ファームと同じ分岐）。
+  // yaw は無限回転中だけ追う。普通の旋回（L2 / R2）では据え置き = 首は胴体と一緒に回る
   attitude_.SetYawTracking(infinite_rotation_);
-  attitude_.UpdateFromChassisRate(wz, dt);
+  const bool use_imu = imu_present_ && stabilize_ != 0;
+  if (use_imu && !imu_used_) {
+    // IMU を使い始めた: IMU の yaw 基準を今の推定に合わせて繋ぐ（首が跳ばない）
+    attitude_.AnchorImu(imu_attitude_, imu_neck_);
+  }
+  imu_used_ = use_imu;
+  if (use_imu) {
+    if (imu_fresh_) {
+      attitude_.UpdateFromImu(imu_attitude_, imu_neck_);
+    }
+  } else {
+    attitude_.UpdateFromChassisRate(wz, dt);
+  }
+  imu_fresh_ = false;
   const rabcl::Attitude body = attitude_.Get();
   if (yaw_cmd_present_) {
     angle_[YAW] = gimbal_.Solve({neck_cmd_[YAW], 0.0f, 0.0f}, body).yaw;
@@ -183,9 +198,23 @@ uint8_t GammaModel::GetMotorCommands(rabcl::protocol::MotorCommand * out) const
   return n;
 }
 
+void GammaModel::SetImu(const rabcl::Attitude & attitude, const rabcl::NeckAngles & neck)
+{
+  imu_attitude_ = attitude;
+  imu_neck_ = neck;
+  imu_present_ = true;
+  imu_fresh_ = true;
+}
+
+void GammaModel::ClearImu()
+{
+  imu_present_ = false;
+  imu_fresh_ = false;
+}
+
 uint32_t GammaModel::error_flags() const
 {
-  return ERROR_IMU_INVALID | (lost_ ? ERROR_CMD_LOST : 0u);
+  return (imu_present_ ? 0u : ERROR_IMU_INVALID) | (lost_ ? ERROR_CMD_LOST : 0u);
 }
 
 float GammaModel::joint_angle(uint8_t id) const

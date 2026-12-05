@@ -28,6 +28,7 @@ constexpr uint8_t LEG_FL = 8;
 constexpr uint8_t LEG_BR = 9;
 constexpr uint8_t LEG_BL = 10;
 constexpr uint8_t MODE_CHASSIS = 3;
+constexpr uint8_t MODE_STABILIZE = 4;
 constexpr float PI = static_cast<float>(M_PI);
 constexpr uint32_t FLAG_IMU_INVALID = 1u << 4;
 constexpr uint32_t FLAG_CMD_LOST = 1u << 5;
@@ -524,6 +525,133 @@ TEST(GammaModelWheelTest, UnderWheelLimitIsUnchanged)
     EXPECT_NE(limited[i], 0.0f) << "wheel " << i;
     EXPECT_NEAR(limited[i], free[i], 1e-5f) << "wheel " << i;
   }
+}
+
+// ---- IMU の姿勢を受ける口（実ファームの「胴体の向き」と同じ分岐） ----
+
+class GammaModelImuTest : public ::testing::Test
+{
+protected:
+  static constexpr double DT = 0.01;
+
+  void Tick()
+  {
+    now_ += DT;
+    model_.OnCommandReceived(now_);
+    model_.Update(now_, DT);
+  }
+  void SetNeckCmd(uint8_t id, float position)
+  {
+    proto::JointCmd cmd = {};
+    cmd.id = id;
+    cmd.position = position;
+    model_.SetJointCmd(cmd);
+  }
+  // 無限回転 + 首 Yaw の指令 0 にして、IMU のヨーを rate [rad/s] で増やしながら seconds 回す
+  void SpinWithImu(float rate, double seconds)
+  {
+    const int n = static_cast<int>(std::lround(seconds / DT));
+    for (int i = 0; i < n; ++i) {
+      imu_yaw_ += rate * static_cast<float>(DT);
+      model_.SetImu({imu_yaw_, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f});
+      Tick();
+    }
+  }
+  float Yaw() const {return model_.joint_angle(YAW);}
+  // 角度の差（−π〜π）
+  static float Diff(float a, float b) {return rabcl::Utils::WrapPi(a - b);}
+
+  GammaModel model_{FirmwareLikeConfig()};  // 無限回転 4.0 rad/s
+  double now_ = 0.0;
+  float imu_yaw_ = 0.0f;
+};
+
+TEST_F(GammaModelImuTest, ImuDrivesBodyYawDuringInfiniteRotation)
+{
+  model_.SetMode({MODE_CHASSIS, 1});
+  SetNeckCmd(YAW, 0.0f);
+  SpinWithImu(3.0f, 1.0);
+  // 首は実測の胴体の向き（3.0 rad）を打ち消す。積分の値（4.0 rad）ではない
+  EXPECT_NEAR(Diff(Yaw(), -3.0f), 0.0f, 0.05f);
+  EXPECT_GT(std::fabs(Diff(Yaw(), -4.0f)), 0.5f);
+}
+
+TEST_F(GammaModelImuTest, ImuStartDoesNotJumpNeck)
+{
+  model_.SetMode({MODE_CHASSIS, 1});
+  SetNeckCmd(YAW, 0.0f);
+  for (int i = 0; i < 50; ++i) {
+    Tick();
+  }
+  const float before = Yaw();
+  EXPECT_NEAR(Diff(before, -2.0f), 0.0f, 0.01f);  // 積分で 2.0 rad 回っている
+  model_.SetImu({-1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f});
+  Tick();
+  EXPECT_LT(std::fabs(Diff(Yaw(), before)), 0.01f);
+}
+
+TEST_F(GammaModelImuTest, StabilizeOffIgnoresImu)
+{
+  model_.SetMode({MODE_CHASSIS, 1});
+  model_.SetMode({MODE_STABILIZE, 0});
+  SetNeckCmd(YAW, 0.0f);
+  SpinWithImu(3.0f, 1.0);
+  EXPECT_NEAR(Diff(Yaw(), -4.0f), 0.0f, 0.05f);  // 積分の値
+}
+
+TEST_F(GammaModelImuTest, ImuPitchIsSubtractedFromNeckPitch)
+{
+  SetNeckCmd(PITCH, 0.10f);
+  model_.SetImu({0.0f, 0.05f, 0.0f}, {0.0f, 0.02f, 0.0f});  // 胴体のピッチ = 0.05 − 0.02
+  Tick();
+  EXPECT_NEAR(model_.joint_angle(PITCH), 0.07f, 1e-5f);
+}
+
+TEST_F(GammaModelImuTest, ClearImuFallsBackToIntegration)
+{
+  model_.SetMode({MODE_CHASSIS, 1});
+  SetNeckCmd(YAW, 0.0f);
+  SpinWithImu(3.0f, 0.5);
+  const float with_imu = Yaw();
+  model_.ClearImu();
+  Tick();
+  const float first = Yaw();
+  EXPECT_LT(std::fabs(Diff(first, with_imu)), 0.05f);  // 切り替えで跳ばない
+  Tick();
+  EXPECT_NEAR(Diff(Yaw(), first), -0.04f, 1e-3f);  // 4.0 rad/s × 10 ms ずつ
+}
+
+TEST_F(GammaModelImuTest, ImuIsUsedOncePerSample)
+{
+  model_.SetMode({MODE_CHASSIS, 1});
+  SetNeckCmd(YAW, 0.0f);
+  model_.SetImu({0.5f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f});
+  Tick();
+  const float first = Yaw();
+  for (int i = 0; i < 9; ++i) {
+    Tick();
+  }
+  EXPECT_NEAR(Diff(Yaw(), first), 0.0f, 1e-6f);  // 積分に戻らず、同じサンプルも使い直さない
+}
+
+TEST_F(GammaModelImuTest, ImuDoesNotMoveYawOnNormalRotation)
+{
+  model_.SetChassisVel({0.0f, 0.0f, 1.0f});
+  SetNeckCmd(YAW, 0.3f);
+  SpinWithImu(1.0f, 1.0);
+  EXPECT_NEAR(Yaw(), 0.3f, 1e-5f);  // 普通の旋回では、首は胴体と一緒に回る
+}
+
+TEST_F(GammaModelImuTest, ErrorFlagFollowsImu)
+{
+  Tick();
+  EXPECT_NE(model_.error_flags() & FLAG_IMU_INVALID, 0u);
+  model_.SetImu({0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f});
+  Tick();
+  EXPECT_EQ(model_.error_flags() & FLAG_IMU_INVALID, 0u);
+  model_.ClearImu();
+  Tick();
+  EXPECT_NE(model_.error_flags() & FLAG_IMU_INVALID, 0u);
 }
 
 }  // namespace rabbits_sim
