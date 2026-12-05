@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 
@@ -55,6 +57,8 @@ GammaConfig TestConfig()
   c.chassis_vel_max = 1.0f;
   c.chassis_rot_max = 3.0f;
   c.spin_speed = 5.0f;
+  c.chassis_rot_sign = 1.0f;   // 既存のテストは符号なし・上限なしで見る。符号と上限は専用のテストで
+  c.wheel_vel_max = 1000.0f;
   c.watchdog_s = 0.5f;
   c.pitch_min = -PI / 12.0f;
   c.pitch_max = PI / 6.0f;
@@ -416,6 +420,110 @@ TEST_F(GammaModelTest, MotorCommandsCarryClampedPitchAfterJointCmd)
     EXPECT_NE(cmds[i].id, ROLL);
   }
   EXPECT_TRUE(found);
+}
+
+// ---- 旋回の符号と車輪の上限（実ファームの BuildWheel と同じ決まり） ----
+
+// 指令を入れて 1 ティック回し、4 輪（FR, FL, BR, BL）の速度を返す
+std::array<float, 4> WheelVelocities(
+  const GammaConfig & config, float vx, float wz, bool infinite_rotation)
+{
+  GammaModel model(config);
+  model.SetChassisVel({vx, 0.0f, wz});
+  if (infinite_rotation) {
+    model.SetMode({MODE_CHASSIS, 1});
+  }
+  model.OnCommandReceived(0.01);
+  model.Update(0.01, 0.01);
+  proto::JointState js[11];
+  model.GetJointStates(js);
+  return {js[WHEEL_FR].velocity, js[WHEEL_FR + 1].velocity, js[WHEEL_FR + 2].velocity,
+    js[WHEEL_FR + 3].velocity};
+}
+
+// 実ファームと同じ値（車輪の向きは +1 にして、符号を読みやすくする）
+GammaConfig FirmwareLikeConfig()
+{
+  GammaConfig c = TestConfig();
+  c.wheel_sign = 1.0f;
+  c.spin_speed = 4.0f;
+  c.chassis_rot_sign = -1.0f;
+  c.wheel_vel_max = 24.0f;
+  return c;
+}
+
+TEST(GammaModelWheelTest, RotSignFlipsWheelRotation)
+{
+  GammaConfig plus = TestConfig();
+  GammaConfig minus = TestConfig();
+  minus.chassis_rot_sign = -1.0f;
+  const std::array<float, 4> p = WheelVelocities(plus, 0.0f, 1.0f, false);
+  const std::array<float, 4> m = WheelVelocities(minus, 0.0f, 1.0f, false);
+  for (size_t i = 0; i < 4; ++i) {
+    EXPECT_NE(p[i], 0.0f) << "wheel " << i;
+    EXPECT_NEAR(m[i], -p[i], 1e-4f) << "wheel " << i;
+  }
+}
+
+TEST(GammaModelWheelTest, RotSignDoesNotFlipBodyIntegration)
+{
+  float yaw[2];
+  const float signs[2] = {1.0f, -1.0f};
+  for (size_t k = 0; k < 2; ++k) {
+    GammaConfig config = TestConfig();
+    config.chassis_rot_sign = signs[k];
+    GammaModel model(config);
+    model.SetMode({MODE_CHASSIS, 1});
+    proto::JointCmd cmd = {};
+    cmd.id = YAW;
+    cmd.position = 0.0f;
+    model.SetJointCmd(cmd);
+    double now = 0.0;
+    for (int i = 0; i < 100; ++i) {
+      now += 0.01;
+      model.OnCommandReceived(now);
+      model.Update(now, 0.01);
+    }
+    yaw[k] = model.joint_angle(YAW);
+  }
+  EXPECT_NE(yaw[0], 0.0f);
+  EXPECT_NEAR(yaw[1], yaw[0], 1e-5f);  // 胴体の向きの積分には符号を掛けない（ファームと同じ）
+}
+
+TEST(GammaModelWheelTest, TranslationShrinksWhenOverWheelLimit)
+{
+  const std::array<float, 4> w = WheelVelocities(FirmwareLikeConfig(), 1.0f, 0.0f, true);
+  float sum = 0.0f;
+  float peak = 0.0f;
+  for (size_t i = 0; i < 4; ++i) {
+    EXPECT_LE(std::fabs(w[i]), 24.0f + 1e-3f) << "wheel " << i;
+    sum += w[i];
+    peak = std::max(peak, std::fabs(w[i]));
+  }
+  // 旋回分（4 輪共通）は保つ: −1 × 4.0 × 0.328 / 0.075
+  EXPECT_NEAR(sum / 4.0f, -17.493f, 1e-2f);
+  EXPECT_NEAR(peak, 24.0f, 1e-3f);  // 並進分は上限いっぱいまで縮む
+}
+
+TEST(GammaModelWheelTest, RotationAloneIsClampedToWheelLimit)
+{
+  // 無限回転 4.0 + 手動 3.0 = 7.0 rad/s。旋回分は 30.6 rad/s で、単独で上限を超える
+  const std::array<float, 4> w = WheelVelocities(FirmwareLikeConfig(), 0.0f, 3.0f, true);
+  for (size_t i = 0; i < 4; ++i) {
+    EXPECT_NEAR(w[i], -24.0f, 1e-3f) << "wheel " << i;
+  }
+}
+
+TEST(GammaModelWheelTest, UnderWheelLimitIsUnchanged)
+{
+  GammaConfig unlimited = FirmwareLikeConfig();
+  unlimited.wheel_vel_max = 1000.0f;
+  const std::array<float, 4> limited = WheelVelocities(FirmwareLikeConfig(), 0.6f, 0.0f, false);
+  const std::array<float, 4> free = WheelVelocities(unlimited, 0.6f, 0.0f, false);
+  for (size_t i = 0; i < 4; ++i) {
+    EXPECT_NE(limited[i], 0.0f) << "wheel " << i;
+    EXPECT_NEAR(limited[i], free[i], 1e-5f) << "wheel " << i;
+  }
 }
 
 }  // namespace rabbits_sim

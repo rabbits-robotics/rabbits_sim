@@ -1,6 +1,7 @@
 #include "rabbits_sim/gamma_model.hpp"
 
 #include <algorithm>
+#include <cmath>
 
 #include <rabcl/utils/utils.hpp>
 
@@ -86,7 +87,7 @@ void GammaModel::Update(double now_s, double dt_in)
   const float dt = std::clamp(static_cast<float>(dt_in), 0.0f, MAX_DT_S);
   lost_ = watchdog_.Expired(static_cast<float>(now_s));
 
-  // 車輪: 視点基準の速度分配 + 無限回転。途絶で 0
+  // 車輪: 視点基準の速度分配 + 無限回転 + 上限。途絶で 0
   float vx = 0.0f;
   float vy = 0.0f;
   if (!lost_) {
@@ -96,7 +97,23 @@ void GammaModel::Update(double now_s, double dt_in)
   const float wz = ChassisWz();
   const float yaw_angle = angle_[YAW];
   double wheel[4];
-  omni_.CalcVel(vx, vy, wz, wheel[0], wheel[1], wheel[2], wheel[3], yaw_angle);
+  const double rot_raw =
+    static_cast<double>(config_.chassis_rot_sign * wz) * config_.body_d / config_.wheel_d;
+  omni_.CalcVel(
+    vx, vy, config_.chassis_rot_sign * wz, wheel[0], wheel[1], wheel[2], wheel[3], yaw_angle);
+  // 旋回分は 4 輪共通（OmniDrive の式）。上限を超えるときは並進分だけ縮めて旋回を保つ（ファームの BuildWheel と同じ）
+  const double limit = static_cast<double>(config_.wheel_vel_max);
+  const double rot = std::clamp(rot_raw, -limit, limit);
+  double trans_max = 0.0;
+  for (double & w : wheel) {
+    w -= rot_raw;
+    trans_max = std::max(trans_max, std::fabs(w));
+  }
+  const double budget = limit - std::fabs(rot);
+  const double scale = (trans_max > budget && trans_max > 0.0) ? budget / trans_max : 1.0;
+  for (double & w : wheel) {
+    w = rot + scale * w;
+  }
   for (size_t i = 0; i < 4; ++i) {
     const float omega = config_.wheel_sign * static_cast<float>(wheel[i]);
     velocity_[WHEEL_FR + i] = omega;

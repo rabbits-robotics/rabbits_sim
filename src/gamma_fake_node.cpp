@@ -90,10 +90,14 @@ private:
     ok = Require("wheel.body_d", c.body_d) && ok;
     ok = Require("wheel.sign", v) && ok;
     c.wheel_sign = static_cast<float>(v);
+    ok = Require("wheel.vel_max", v) && ok;
+    c.wheel_vel_max = static_cast<float>(v);
     ok = Require("chassis.vel_max", v) && ok;
     c.chassis_vel_max = static_cast<float>(v);
     ok = Require("chassis.rot_max", v) && ok;
     c.chassis_rot_max = static_cast<float>(v);
+    ok = Require("chassis.rot_sign", v) && ok;
+    c.chassis_rot_sign = static_cast<float>(v);
     ok = Require("chassis.spin_speed", v) && ok;
     c.spin_speed = static_cast<float>(v);
     ok = Require("watchdog_s", v) && ok;

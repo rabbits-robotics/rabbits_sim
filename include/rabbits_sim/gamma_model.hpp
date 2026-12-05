@@ -25,8 +25,10 @@ struct GammaConfig
   double wheel_d;           // [m]
   double body_d;            // [m]
   float wheel_sign;         // 車輪の回転向き（ファームの WHEEL_SIGN）
+  float wheel_vel_max;      // [rad/s] 車輪 1 つの指令の上限（ファームの WHEEL_VEL_MAX）。超えるときは並進分だけ縮める
   float chassis_vel_max;    // [m/s]
   float chassis_rot_max;    // [rad/s]
+  float chassis_rot_sign;   // ミキサーに渡す旋回速度の符号（ファームの CHASSIS_ROT_SIGN）。胴体の向きの積分には掛けない
   float spin_speed;         // [rad/s] 無限回転
   float watchdog_s;         // [s] 途絶判定
   float pitch_min;          // [rad] 首 Pitch の可動角（ファームの PITCH_MIN / MAX。見上げ −15°、見下ろし +30°）
